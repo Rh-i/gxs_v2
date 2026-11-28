@@ -1,7 +1,25 @@
 # gxs_v2 下位机
 
-STM32H723 三全向轮底盘固件。负责速度环、底盘运动学、遥控与上位机指令的仲裁，
-以及出生点和安全区颜色的设置与显示。
+STM32H723 三全向轮底盘固件，用于智能救援赛题的机器人下半身：底盘运动、遥控与上位机
+指令仲裁、场地信息（出发区 / 安全区颜色）的确认与上报。
+
+## 文件树
+
+```
+gxs_v2/
+├── CMakeLists.txt · CMakePresets.json · gxs_v2.ioc   构建脚本 / CubeMX 工程
+├── Core/              CubeMX 生成的初始化与中断（含 FreeRTOSConfig.h）
+├── Drivers/           STM32H7 HAL + CMSIS
+├── Middlewares/Third_Party/ICBSP   板级库（串口 / PWM / 编码器 / 电机 / 舵机 / 按键 / OLED）
+├── user/
+│   ├── board/         board_cfg（外设与设备实例）、board_init()、hardware_config.h（库配置入口）
+│   ├── module/        chassis / host / host_protocol / field_page / module_cfg（全局实例）
+│   ├── app/           app_init()、app_task.hpp；7 个任务壳在 app/task/
+│   ├── docs/          上位机协议.md
+│   └── tools/         proto_test.py（PC 端协议测试）
+├── Flash/             OpenOCD / J-Link 烧录脚本
+└── cmake/             工具链与 CubeMX 接入
+```
 
 ## 硬件
 
@@ -50,17 +68,34 @@ FreeRTOS（CMSIS_V2），tick 1 kHz。优先级从高到低：
 **速度环**。1 kHz 任务里原子化采样编码器增量与 dt，一阶低通 100 Hz，三台电机各有独立
 PID。速度环输出的是占空比，`out_max` 为 100。
 
-**运动学**。三麦轮，轮心到中心 10 cm，平移限幅 130 cm/s、自转限幅 13 rad/s。电机顺序
+**运动学**。三全向轮，轮心到中心 10 cm，平移限幅 130 cm/s、自转限幅 13 rad/s。电机顺序
 为 M1 右前、M2 左前、M3 正后。
 
 **上位机协议**。帧格式、指令表、回帧、测试字节串都在
 [`user/docs/上位机协议.md`](user/docs/上位机协议.md)。要点：无版本字段，`AA 55` 帧头，
 `0D 0A` 帧尾，`SUM` 从 `TYPE` 起累加。
 
+**场地系模式（`CMD_POSE`）**。上位机在场地系里给速度 + 车头 yaw（0.1°、0~3599，
+俯视逆时针为正、0° = 场地 +x），下位机用编码器角速度把 10 Hz 的 yaw 外推到每拍，
+变换到车体系后下发；自转由上位机闭环。帧超时 300 ms 即停车并回 `EVENT(3)`。
+
 **场地页**。画面与刷屏判断在 `user/module/field_page.cpp`，`oled_task` 只给 40 ms 节拍，画面不变时不刷。
 OLED 显示四角出生点与红蓝两处安全区，右侧显示当前选中项。KEY1 短按换出生点，
 KEY2 短按换颜色，长按 500 ms 推送 `FIELD_STATUS`（100 ms 一帧，共 10 帧，收到上位机的
 `0xAC` 提前停止）；确认成功后右侧显示 `已发送` 一秒。
+
+## 赛题：智能救援
+
+场地为一块方形场地：四角各有一个**出发区**（1~4），场地中间有两处**安全区**（红、蓝）。
+比赛开始时确定本队的出发区与安全区颜色，机器人从出发区出发，在上位机（视觉 + 导航）的
+指挥下完成救援任务，最后回到对应颜色的安全区。
+
+本固件承担的部分：
+
+1. **现场信息确认**：在 OLED 场地图上选出发区与安全区颜色，长按确认后通过
+   `FIELD_STATUS` 上报上位机（上位机只认这一帧）；
+2. **运动执行**：接受上位机的速度 / 位移 / 舵机指令，驱动三全向轮底盘与两路舵机；
+3. **安全兜底**：遥控器 CH5 随时夺回控制权，急停指令任何模式下都生效。
 
 ## 联调
 
@@ -82,17 +117,3 @@ UART8 是调试口，`print_uart(...)` 的输出和 VOFA 波形共用这一路�
 观察对象由 `motor_monitor_index` 选择（0/1/2 对应三台电机，≥3 停发），测试波形由
 `motor_test` 控制（0 关闭、1 方波、2 正弦、4 开环占空比）。两者都需要在调试器里改
 RAM，改完不用重新烧录。测试波形不影响遥控 / 上位机，测试时自己别同时下发运动指令。
-
-## 目录
-
-```
-Core/           CubeMX 生成的初始化与中断
-Drivers/        STM32 HAL 与 CMSIS
-Middlewares/Third_Party/ICBSP   板级库子模块（串口、PWM、编码器、电机、舵机、按键、OLED）
-user/board/     外设实例与 board_init()
-user/module/    底盘运动学、上位机协议执行器、场地页（field_page）、模块层全局实例（chassis / host / field_page）
-user/app/       任务实现与任务创建（画面、协议逻辑不在这一层）
-Flash/          OpenOCD / J-Link 烧录脚本
-user/tools/     proto_test.py 协议测试工具
-cmake/          工具链与 CubeMX 接入
-```

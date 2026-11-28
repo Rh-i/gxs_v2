@@ -3,10 +3,12 @@
 #include "board_cfg.hpp"  // 上位机串口 / servo1 / servo2
 #include "module_cfg.hpp" // chassis
 
+#include "bsp/bsp_dwt.hpp" // 场地系模式的外推时间基准
+
 #include "FreeRTOS.h" // IWYU pragma: keep（xTaskGetTickCount / configTICK_RATE_HZ）
 #include "task.h"
 
-#include <math.h> // hypotf
+#include <math.h> // hypotf / sinf / cosf
 
 
 namespace
@@ -41,6 +43,13 @@ uint32_t now_ms()
 {
   return static_cast<uint32_t>(xTaskGetTickCount() * 1000U / configTICK_RATE_HZ);
 }
+
+/** @brief 场地系模式下 host_task 的节拍 (ms)：200 Hz 推进朝向外推与速度变换 */
+constexpr uint32_t POSE_TICK_MS = 5U;
+/** @brief CMD_POSE 超时 (ms)：yaw 约 10 Hz，连丢 3 帧就停车退出 */
+constexpr uint32_t POSE_TIMEOUT_MS = 300U;
+
+constexpr float TWO_PI_F = 6.2831853f;
 
 } // namespace
 
@@ -149,15 +158,16 @@ void Host::init()
 {
   if (_field_timer == nullptr)
   {
-    _field_timer = xTimerCreate("field", pdMS_TO_TICKS(FIELD_PUSH_PERIOD_MS), pdTRUE, this,
-                                _field_timer_cb);
+    _field_timer = xTimerCreate("field", pdMS_TO_TICKS(FIELD_PUSH_PERIOD_MS), pdTRUE, this, _field_timer_cb);
   }
 }
 
 /**
- * @brief 一次处理：收帧执行 → 排空 → 仲裁 → 计时 → 运动推进 → 变化补发
+ * @brief 一次处理：收帧执行 → 排空 → 仲裁 → 计时 → 运动推进 → 场地系变换 → 变化补发
  *
  * @note 不阻塞：串口等待在 `host_task` 的 `receive()` 里，这里只处理已收到的字节。
+ * @note 顺序里的 `_pose_step()` 在场地系模式下每拍都要跑（外推 + 变换），
+ *       所以那个模式下 `wait_ms()` 会把循环节拍压到 5 ms。
  */
 void Host::process(const uint8_t *data, size_t n)
 {
@@ -171,6 +181,7 @@ void Host::process(const uint8_t *data, size_t n)
   _arbitrate();
   _expire_timed();
   _motion_step();
+  _pose_step();
   _publish_changes();
 }
 
@@ -207,6 +218,11 @@ void Host::_drain_rx()
 /** @brief 到下一个计时任务还有多久；没有就永久睡 */
 uint32_t Host::wait_ms() const
 {
+  if (_pose_active)
+  {
+    return POSE_TICK_MS; // 场地系模式：固定 200 Hz 推进变换与外推
+  }
+
   const uint32_t now  = now_ms();
   uint32_t       wait = portMAX_DELAY;
 
@@ -218,7 +234,7 @@ uint32_t Host::wait_ms() const
   if (_job.phase == MovePhase::DRIVE)
   {
     const uint32_t left =
-        (static_cast<int32_t>(_job.stop_ms - now) > 0) ? (_job.stop_ms - now) : 1U;
+      (static_cast<int32_t>(_job.stop_ms - now) > 0) ? (_job.stop_ms - now) : 1U;
     if ((wait == portMAX_DELAY) || (left < wait))
     {
       wait = left;
@@ -233,30 +249,33 @@ void Host::_handle(const host_proto::Frame &f)
 {
   switch (f.type)
   {
-  case host_proto::CMD_VEL:
-    _on_cmd_vel(f);
-    break;
-  case host_proto::CMD_VEL_TIME:
-    _on_cmd_vel_time(f);
-    break;
-  case host_proto::CMD_MOVE:
-    _on_cmd_move(f);
-    break;
-  case host_proto::CMD_SERVO:
-    _on_cmd_servo(f);
-    break;
-  case host_proto::PING:
-    _on_ping();
-    break;
-  case host_proto::HOST_ACK:
-    _on_host_ack(f);
-    break;
-  case host_proto::ESTOP:
-    _on_estop(f);
-    break;
-  default:
-    _send_ack(f.type, f.seq, host_proto::RES_UNSUPPORTED);
-    break;
+    case host_proto::CMD_VEL:
+      _on_cmd_vel(f);
+      break;
+    case host_proto::CMD_VEL_TIME:
+      _on_cmd_vel_time(f);
+      break;
+    case host_proto::CMD_MOVE:
+      _on_cmd_move(f);
+      break;
+    case host_proto::CMD_SERVO:
+      _on_cmd_servo(f);
+      break;
+    case host_proto::PING:
+      _on_ping();
+      break;
+    case host_proto::CMD_POSE:
+      _on_cmd_pose(f);
+      break;
+    case host_proto::HOST_ACK:
+      _on_host_ack(f);
+      break;
+    case host_proto::ESTOP:
+      _on_estop(f);
+      break;
+    default:
+      _send_ack(f.type, f.seq, host_proto::RES_UNSUPPORTED);
+      break;
   }
 }
 
@@ -268,6 +287,8 @@ void Host::_handle(const host_proto::Frame &f)
 /** @brief 0x01 持续速度（车体系，不处理计时） */
 void Host::_on_cmd_vel(const host_proto::Frame &f)
 {
+  _pose_active = false; // 车体系指令优先：退出场地系模式
+
   if (f.len < 6U)
   {
     _send_ack(f.type, f.seq, host_proto::RES_BAD_FRAME);
@@ -304,6 +325,8 @@ void Host::_on_cmd_vel(const host_proto::Frame &f)
 /** @brief 0x02 持续速度 + 时长（到点自动停并回 MOVE_DONE） */
 void Host::_on_cmd_vel_time(const host_proto::Frame &f)
 {
+  _pose_active = false;
+
   if (f.len < 8U)
   {
     _send_ack(f.type, f.seq, host_proto::RES_BAD_FRAME);
@@ -338,6 +361,8 @@ void Host::_on_cmd_vel_time(const host_proto::Frame &f)
 /** @brief 0x03 近似位置动作（按 (x,y) 直线开一段，开环） */
 void Host::_on_cmd_move(const host_proto::Frame &f)
 {
+  _pose_active = false;
+
   if (_source != ControlSource::HOST)
   {
     _send_ack(f.type, f.seq, host_proto::RES_REJECTED);
@@ -393,6 +418,90 @@ void Host::_on_ping()
 }
 
 /**
+ * @brief 0x07 场地系速度 + 车头朝向
+ *
+ * @note `vx_w / vy_w` 是场地系速度；`yaw` 是车头相对场地 +x 的极坐标角
+ *       （0~3599 = 0~359.9°，俯视逆时针为正）；`wz` 是上位机闭环出的自转角速度。
+ *       两次 yaw（约 100 ms）之间由编码器角速度外推，见 `_pose_step()`。
+ */
+void Host::_on_cmd_pose(const host_proto::Frame &f)
+{
+  if (f.len < 8U)
+  {
+    _send_ack(f.type, f.seq, host_proto::RES_BAD_FRAME);
+    return;
+  }
+  if (_source != ControlSource::HOST)
+  {
+    _send_ack(f.type, f.seq, host_proto::RES_REJECTED);
+    return;
+  }
+
+  _vx_w = static_cast<float>(host_proto::get_i16(&f.payload[0]));
+  _vy_w = static_cast<float>(host_proto::get_i16(&f.payload[2]));
+  _wz   = static_cast<float>(host_proto::get_i16(&f.payload[6])) / 1000.0f; // mrad/s → rad/s
+
+  // 进入场地系模式前先结束车体系/定时动作，避免两套下发打架
+  if (_job.phase != MovePhase::IDLE)
+  {
+    _finish_job(host_proto::RES_REJECTED);
+  }
+  _abort_timed(host_proto::RES_REJECTED);
+
+  // 绝对 yaw：0~3599 = 0~359.9°，重置外推基准
+  const float yaw_deg = 0.1f * static_cast<float>(host_proto::get_u16(&f.payload[4]));
+  _yaw_est            = yaw_deg * (TWO_PI_F / 360.0f);
+
+  _pose_active = true;
+  _pose_ms     = now_ms();
+  (void)bsp_dwt.get_delta_s(&_pose_dwt_ms); // 丢掉这拍，下一拍开始积分
+
+  _send_ack(f.type, f.seq, host_proto::RES_OK);
+}
+
+/**
+ * @brief 场地系模式的一拍：外推朝向 → 场地系转车体 → 下发
+ *
+ * @note 朝向 = 最近一帧的绝对 yaw + 编码器角速度积分（三轮速度之和 / 3R）。
+ *       车体约定 +x 右 / +y 前；车头方向在场地系为 (cosψ, sinψ)，车体右为 (sinψ, -cosψ)。
+ */
+void Host::_pose_step()
+{
+  if (!_pose_active)
+  {
+    return;
+  }
+
+  // yaw 帧断了就停车退出（上位机可能挂了，不能带着漂移的朝向继续跑）
+  if ((now_ms() - _pose_ms) > POSE_TIMEOUT_MS)
+  {
+    _pose_active = false;
+    chassis.stop();
+    _send_event(host_proto::EV_POSE_TIMEOUT, 0U);
+    return;
+  }
+
+  const float dt = static_cast<float>(bsp_dwt.get_delta_s(&_pose_dwt_ms));
+  _yaw_est += chassis.yaw_rate_rad_s() * dt;
+
+  while (_yaw_est < 0.0f)
+  {
+    _yaw_est += TWO_PI_F;
+  }
+  while (_yaw_est >= TWO_PI_F)
+  {
+    _yaw_est -= TWO_PI_F;
+  }
+
+  const float s       = sinf(_yaw_est);
+  const float c       = cosf(_yaw_est);
+  const float vx_body = (_vx_w * s) - (_vy_w * c); // +x 右
+  const float vy_body = (_vx_w * c) + (_vy_w * s); // +y 前
+
+  chassis.drive(vx_body, vy_body, _wz);
+}
+
+/**
  * @brief 0xAC 上位机确认：只用于"收到了 FIELD_STATUS"，不回任何帧
  *
  * @note 不校验 `acked_seq`，因为上位机可能回的是第一次收到的那帧的序号。
@@ -414,6 +523,7 @@ void Host::_on_host_ack(const host_proto::Frame &f)
 /** @brief 急停：任何模式都生效，正在跑的任务都回 MOVE_DONE(REJECTED) */
 void Host::_on_estop(const host_proto::Frame &f)
 {
+  _pose_active = false;                  // 场地系模式也一并退出
   _finish_job(host_proto::RES_REJECTED); // 有运动任务就回 MOVE_DONE + 停车
   _abort_timed(host_proto::RES_REJECTED);
 
@@ -442,7 +552,7 @@ void Host::_send_frame(uint8_t type, const uint8_t *payload, uint8_t len)
 uint8_t Host::_next_seq()
 {
   taskENTER_CRITICAL();
-  _tx_seq = static_cast<uint8_t>(_tx_seq + 1U);
+  _tx_seq         = static_cast<uint8_t>(_tx_seq + 1U);
   const uint8_t s = _tx_seq;
   taskEXIT_CRITICAL();
   return s;
@@ -595,6 +705,12 @@ void Host::_arbitrate()
     _finish_job(host_proto::RES_REJECTED);
   }
   _abort_timed(host_proto::RES_REJECTED);
+
+  if (_pose_active)
+  {
+    _pose_active = false; // 场地系模式：遥控器抢回就退模式 + 停车
+    chassis.stop();
+  }
 }
 
 /** @brief CMD_VEL_TIME 到点：停车并回 MOVE_DONE */

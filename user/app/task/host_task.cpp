@@ -4,6 +4,9 @@
  * @date 2026-11-22
  *
  * @note 循环与阻塞等待都写在这里（`receive()`），单次处理在 `Host::process()`。
+ * @note 普通模式：`host.wait_ms()` 返回“到下一个计时任务还剩多少 ms”（无则永久睡）；
+ *       场地系模式（`CMD_POSE` 生效中）它固定返回 5 ms，所以这里的循环变成 200 Hz，
+ *       用来把 10 Hz 的绝对 yaw 用编码器角速度外推到每拍。
  */
 
 #include "app_task.hpp"
@@ -33,7 +36,7 @@ extern "C" void host_task(void *argument)
     // 唯一的阻塞点：有数据就醒；没数据就睡到下一个计时任务到点（无计时任务则永久睡）
     if (bsp_uart1.receive(chunk, sizeof(chunk), host.wait_ms(), &got) == Status::IO_ERROR)
     {
-      vTaskDelay(pdMS_TO_TICKS(10U)); // 串口没起来：退避，别空转
+      vTaskDelay(pdMS_TO_TICKS(5U)); // 串口没起来：退避，别空转
     }
 
     host.process(chunk, got); // 收帧执行 + 排空 + 仲裁 / 计时 / 运动推进 / 变化补发

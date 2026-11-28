@@ -47,10 +47,10 @@ public:
   /** @brief 底盘配置 */
   struct Config
   {
-    DeviceMotor *motor[3] = {nullptr, nullptr, nullptr}; ///< 顺序固定：M1 右前 / M2 左前 / M3 正后
-    float        wheel_radius_cm = 0.0f;                 ///< 轮心到车体中心距离 R (cm)，只用于自转项
-    float        v_max_cm_s      = 100.0f;               ///< 每轮目标限幅 (cm/s)
-    float        w_max_rad_s     = 2.0f;                 ///< 自转角速度限幅 (rad/s)
+    DeviceMotor *motor[3]        = {nullptr, nullptr, nullptr}; ///< 顺序固定：M1 右前 / M2 左前 / M3 正后
+    float        wheel_radius_cm = 0.0f;                        ///< 轮心到车体中心距离 R (cm)，只用于自转项
+    float        v_max_cm_s      = 100.0f;                      ///< 每轮目标限幅 (cm/s)
+    float        w_max_rad_s     = 2.0f;                        ///< 自转角速度限幅 (rad/s)
   };
 
   /** @brief 默认构造：未绑定，init() 会断言停机 */
@@ -100,6 +100,15 @@ public:
   float translation_budget(float wz_rad_s) const;
 
   /**
+   * @brief 编码器推算的车体角速度 (rad/s)
+   *
+   * @note 三全向轮的 ω 项系数都是 R，且三个平移系数和为 0，所以
+   *       「三轮实测速度之和 / (3R)」就是车体角速度，与平移无关。
+   *       场地系模式（CMD_POSE）用它把 10 Hz 的绝对 yaw 外推到每拍。
+   */
+  float yaw_rate_rad_s() const;
+
+  /**
    * @brief 最近一次下发给某个轮子的目标速度
    * @param index 0=M1 1=M2 2=M3
    * @return 目标速度 (cm/s)
@@ -109,8 +118,8 @@ public:
   float wheel_target(uint8_t index) const { return (index < 3U) ? _target[index] : 0.0f; }
 
 private:
-  Config _config;              ///< 绑定与限幅
-  float  _target[3] = {};      ///< 最近一次下发的三轮目标 (cm/s)
+  Config _config;         ///< 绑定与限幅
+  float  _target[3] = {}; ///< 最近一次下发的三轮目标 (cm/s)
 };
 
 #endif // __OMNI3_CHASSIS_HPP__

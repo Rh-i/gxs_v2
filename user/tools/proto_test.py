@@ -11,6 +11,8 @@
   python3 tools/proto_test.py -p /dev/ttyACM0 ping
   python3 tools/proto_test.py -p /dev/ttyACM0 monitor            # 只收，打印所有帧
   python3 tools/proto_test.py -p /dev/ttyACM0 vel 0 50 0 --hz 20 --sec 2
+  python3 tools/proto_test.py -p /dev/ttyACM0 pose 50 0 --sec 2      # 场地系
+  python3 tools/proto_test.py -p /dev/ttyACM0 pose 0 0 --wz 3000 --sec 3  # 原地小陀螺
   python3 tools/proto_test.py -p /dev/ttyACM0 move 100 0
   python3 tools/proto_test.py -p /dev/ttyACM0 servo 1 1350
   python3 tools/proto_test.py -p /dev/ttyACM0 estop
@@ -35,6 +37,7 @@ CMD_VEL_TIME = 0x02
 CMD_MOVE = 0x03
 CMD_SERVO = 0x04
 PING = 0x05
+CMD_POSE = 0x07
 HOST_ACK = 0xAC
 ESTOP = 0xFF
 
@@ -49,7 +52,8 @@ PONG = 0x0F
 # 上行/下行有同号不同义的 TYPE（0x01、0x02），分开查表
 NAMES_UP = {
     CMD_VEL: "CMD_VEL", CMD_VEL_TIME: "CMD_VEL_TIME", CMD_MOVE: "CMD_MOVE",
-    CMD_SERVO: "CMD_SERVO", PING: "PING", HOST_ACK: "HOST_ACK", ESTOP: "ESTOP",
+    CMD_SERVO: "CMD_SERVO", PING: "PING", CMD_POSE: "CMD_POSE",
+    HOST_ACK: "HOST_ACK", ESTOP: "ESTOP",
 }
 NAMES_DOWN = {
     ACK: "ACK", FIELD_STATUS: "FIELD_STATUS", STATE: "STATE", EVENT: "EVENT",
@@ -58,6 +62,7 @@ NAMES_DOWN = {
 NAMES = dict(NAMES_UP)
 NAMES.update(NAMES_DOWN)  # 只给没冲突的地方用；打印请用 NAMES_UP / NAMES_DOWN
 RESULT = {0: "OK", 1: "BAD_FRAME", 2: "UNSUPPORTED", 3: "REJECTED"}
+EVENT_CODE = {2: "急停", 3: "POSE 超时"}
 SOURCE = {0: "RC", 1: "HOST", 2: "STOP"}
 
 # 舵机保守范围（单位 0.1°）：100°~170°；中位 135°
@@ -183,7 +188,8 @@ def decode(ftype, seq, pl):
     elif ftype == FIELD_STATUS and len(pl) >= 2:
         extra = "spawn=%d zone=%s" % (pl[0], "红" if pl[1] == 1 else "蓝")
     elif ftype == EVENT and len(pl) >= 2:
-        extra = "code=%d data=%d%s" % (pl[0], pl[1], "（急停）" if pl[0] == 2 else "")
+        extra = "code=%d data=%d%s" % (pl[0], pl[1],
+                                        "（%s）" % EVENT_CODE[pl[0]] if pl[0] in EVENT_CODE else "")
     elif ftype == MOVE_DONE and len(pl) >= 3:
         extra = "%s seq=%d → %s" % (NAMES_UP.get(pl[0], hex(pl[0])), pl[1],
                                     RESULT.get(pl[2], pl[2]))
@@ -303,6 +309,58 @@ def cmd_vel(link, args):
         while time.time() < end:
             link.send(CMD_VEL, pl)
             link.poll(period)
+    return 0
+
+
+def cmd_pose(link, args):
+    """场地系模式：按 --hz 持续发 CMD_POSE（模拟上位机 10 Hz 输出）
+
+    载荷：i16 vx_w, i16 vy_w, u16 yaw_0p1deg, i16 wz_mrad_s
+      - vx_w / vy_w：场地系速度（cm/s），+x/+y 由上位机定义
+      - yaw：车头相对场地 +x 的极坐标角，0~359.9°，俯视逆时针为正
+      - wz：自转角速度（mrad/s），上位机自己闭环
+
+    @note 脚本不知道车的真实 yaw：给了 --wz 时，脚本就按它自己积分 yaw（理想情况），
+          用来验证「车的实际响应 vs 理论值」。真实联调时 yaw 应由视觉提供。
+    """
+    hz = args.hz if args.hz > 0 else 10.0
+    sec = args.sec if args.sec > 0 else 1.0
+    period = 1.0 / hz
+    wz = args.wz
+    yaw_deg = args.yaw % 360.0
+
+    print(" pose: vx_w=%d cm/s  vy_w=%d cm/s  yaw=%.1f°  wz=%d mrad/s  %.1f Hz × %.1f s"
+          % (args.vx_w, args.vy_w, yaw_deg, wz, hz, sec))
+
+    sent = 0
+    end = time.time() + sec
+    while time.time() < end:
+        pl = (i16(args.vx_w) + i16(args.vy_w)
+              + u16(int(round(yaw_deg * 10.0)) % 3600) + i16(wz))
+        link.send(CMD_POSE, pl)
+        sent += 1
+        link.poll(period)
+        yaw_deg = (yaw_deg + (wz / 1000.0) * 57.2957795 * period) % 360.0
+
+    # 收尾统计：pending 里最近 256 帧中属于本次的应答
+    acks = [f for f in link.pending if f[0] == ACK]
+    bad = [f for f in acks if len(f[2]) >= 3 and f[2][2] != 0]
+    evs = [f for f in link.pending if f[0] == EVENT]
+    pose_timeout = [f for f in evs if len(f[2]) >= 1 and f[2][0] == 3]
+
+    print("  完成：发 %d 帧，ACK %d，异常 ACK %d，EVENT %d（其中 POSE 超时 %d）"
+          % (sent, len(acks), len(bad), len(evs), len(pose_timeout)))
+
+    if pose_timeout:
+        print("  ✗ 收到 EVENT(3)：车侧 CMD_POSE 超时已停车（检查串口/帧间隔）")
+        return 1
+    if not acks:
+        print("  ✗ 没有任何 ACK（CH5 不在上位机挡？串口没接？）")
+        return 1
+    if bad:
+        print("  ✗ 有被拒的帧：%s" % RESULT.get(bad[0][2][2], bad[0][2][2]))
+        return 1
+    print("  ✓ 全部应答正常")
     return 0
 
 
@@ -466,6 +524,15 @@ def main():
     p.add_argument("--hz", type=float, default=0, help="持续以该频率连发")
     p.add_argument("--sec", type=float, default=0, help="带时长（CMD_VEL_TIME）或连发时长")
     p.set_defaults(func=cmd_vel)
+
+    p = sub.add_parser("pose", help="场地系速度 + 车头 yaw（CMD_POSE，10 Hz）")
+    p.add_argument("vx_w", type=int, help="场地系 x 速度 cm/s")
+    p.add_argument("vy_w", type=int, help="场地系 y 速度 cm/s")
+    p.add_argument("--yaw", type=float, default=0.0, help="起始车头角度（°，0~360）")
+    p.add_argument("--wz", type=int, default=0, help="自转角速度 mrad/s（脚本按它积分 yaw）")
+    p.add_argument("--hz", type=float, default=10.0, help="发送频率（默认 10 Hz）")
+    p.add_argument("--sec", type=float, default=1.0, help="持续时长 s（默认 1）")
+    p.set_defaults(func=cmd_pose)
 
     p = sub.add_parser("move", help="开到车体系某点")
     p.add_argument("x", type=int)

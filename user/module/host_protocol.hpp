@@ -54,6 +54,7 @@ enum Type : uint8_t
   CMD_MOVE     = 0x03U, ///< i16 x_cm, i16 y_cm, u16 speed_cm_s：按该速度直线开到车体系点（5~100）
   CMD_SERVO    = 0x04U, ///< u8 id(1/2), u16 angle_0p1deg（0~2700 = 0~270°）
   PING         = 0x05U, ///< 无载荷：判活（只回一帧 PONG：在线 + 开机时长）
+  CMD_POSE     = 0x07U, ///< i16 vx_w, i16 vy_w, u16 yaw_0p1deg, i16 wz_mrad_s：场地系速度 + 车头朝向（10 Hz）
   HOST_ACK     = 0xACU, ///< u8 acked_type, u8 acked_seq：上位机对 FIELD_STATUS 的确认（收到就停重发）
   ESTOP        = 0xFFU, ///< 急停：立即停车 + 清运动任务，回 EVENT + ACK
 
@@ -78,7 +79,8 @@ enum Result : uint8_t
 /** @brief EVENT 的 code（用到新事件时再加） */
 enum EventCode : uint8_t
 {
-  EV_ESTOP = 2U, ///< 收到急停
+  EV_ESTOP        = 2U, ///< 收到急停
+  EV_POSE_TIMEOUT = 3U, ///< CMD_POSE 超时：场地系模式自动退出并停车
 };
 
 /* ==================== */

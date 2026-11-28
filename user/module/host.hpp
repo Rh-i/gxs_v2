@@ -89,6 +89,7 @@ public:
    * @brief 下一次等待的上限 (ms)
    * @return 到下一个计时任务（CMD_MOVE / CMD_VEL_TIME）的剩余毫秒数；
    *         没有计时任务时返回 `portMAX_DELAY`（一直睡，不空转）
+   * @note 场地系模式（`CMD_POSE` 生效中）固定返回 5 ms：朝向外推与变换需要 200 Hz 节拍。
    * @note `host_task` 拿它当 `receive()` 的超时：有数据立即醒，没数据就睡到点。
    */
   uint32_t wait_ms() const;
@@ -200,6 +201,20 @@ private:
   /* ==================== */
 
 
+  /* ==================== 场地系模式（CMD_POSE） ==================== */
+
+  /** @brief 0x07 场地系速度 + 车头朝向（上位机 10 Hz 发） */
+  void _on_cmd_pose(const host_proto::Frame &f);
+
+  /**
+   * @brief 场地系模式的一拍：编码器外推朝向 → 场地系转车体 → 下发
+   * @note 朝向 = 最近一帧的绝对 yaw + 编码器角速度积分；`wz` 由上位机闭环给出。
+   */
+  void _pose_step();
+
+  /* ==================== */
+
+
   /* ==================== 周期事务 ==================== */
 
   /** @brief 控制源不是上位机 → 中止运动任务并停车 */
@@ -216,20 +231,29 @@ private:
 
   /* ==================== 状态 ==================== */
 
-  host_proto::Parser _parser;        ///< 收帧解析器（跨轮保留半帧）
-  volatile uint8_t   _tx_seq = 0U;   ///< 下行帧序号（两个任务共用）
-  MotionJob          _job;           ///< 当前运动任务
-  TimedDrive         _timed;         ///< 当前定时速度任务
+  host_proto::Parser _parser;      ///< 收帧解析器（跨轮保留半帧）
+  volatile uint8_t   _tx_seq = 0U; ///< 下行帧序号（两个任务共用）
+  MotionJob          _job;         ///< 当前运动任务
+  TimedDrive         _timed;       ///< 当前定时速度任务
 
   volatile ControlSource _source = ControlSource::RC; ///< 遥控器 CH5 写、本类读
   volatile uint8_t       _spawn  = 1U;                ///< 出生点（按键写）
   volatile uint8_t       _zone   = 1U;                ///< 安全区（按键写）
 
-  TimerHandle_t _field_timer = nullptr; ///< FIELD_STATUS 重发定时器（100 ms，自动重载）
-  uint8_t       _field_left  = 0U;      ///< 还要发几帧（发满 10 帧或收到确认就归零）
-  uint32_t      _field_next_ms = 0U;    ///< 下一帧的允许发送时刻（丢弃早到的回调）
+  TimerHandle_t _field_timer   = nullptr; ///< FIELD_STATUS 重发定时器（100 ms，自动重载）
+  uint8_t       _field_left    = 0U;      ///< 还要发几帧（发满 10 帧或收到确认就归零）
+  uint32_t      _field_next_ms = 0U;      ///< 下一帧的允许发送时刻（丢弃早到的回调）
 
   ControlSource _last_src = ControlSource::RC; ///< 用于检测控制源变化
+
+  /* ---- 场地系模式（CMD_POSE） ---- */
+  bool     _pose_active = false; ///< 场地系模式生效中
+  uint32_t _pose_ms     = 0U;    ///< 最近一帧 CMD_POSE 的时刻 (ms)，用于超时判定
+  uint32_t _pose_dwt_ms = 0U;    ///< 外推用的 DWT 时间戳（get_delta_s）
+  float    _vx_w        = 0.0f;  ///< 场地系 x 速度 (cm/s)
+  float    _vy_w        = 0.0f;  ///< 场地系 y 速度 (cm/s)
+  float    _yaw_est     = 0.0f;  ///< 车头朝向估计 (rad，0~2π，0 = 场地 +x，逆时针正)
+  float    _wz          = 0.0f;  ///< 自转角速度 (rad/s，上位机闭环结果)
 
   /* ==================== */
 };
