@@ -11,7 +11,6 @@
 
 #include "app_task.hpp"
 
-#include "board_cfg.hpp"             // bsp_uart1（上位机串口）
 #include "module_cfg.hpp"            // Host host
 #include "service/system/system.hpp" // sys_state
 
@@ -34,7 +33,8 @@ extern "C" void host_task(void *argument)
     size_t  got = 0U;
 
     // 唯一的阻塞点：有数据就醒；没数据就睡到下一个计时任务到点（无计时任务则永久睡）
-    if (bsp_uart1.receive(chunk, sizeof(chunk), host.wait_ms(), &got) == Status::IO_ERROR)
+    // 串口由 module_cfg.cpp 注入（USART1 / UART8 / USART10 三选一，三者同配置）
+    if (host.uart().receive(chunk, sizeof(chunk), host.wait_ms(), &got) == Status::IO_ERROR)
     {
       vTaskDelay(pdMS_TO_TICKS(5U)); // 串口没起来：退避，别空转
     }

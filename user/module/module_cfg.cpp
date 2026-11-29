@@ -24,8 +24,12 @@ Omni3Chassis chassis({.motor           = {&motor1, &motor2, &motor3},
                       .v_max_cm_s      = CHASSIS_V_MAX_CM_S,
                       .w_max_rad_s     = CHASSIS_W_MAX_RAD_S});
 
-/** @brief 上位机协议执行器（逻辑全在 host.cpp） */
-Host host;
+/**
+ * @brief 上位机协议执行器
+ * @note 协议口在这里选：USART1 / UART8 / USART10 三选一（CubeMX 配置与 BspUart 缓冲都一致，
+ *       见 board_cfg.hpp）。正式接 USART1；调试期可临时改成 &bsp_uart8（电脑直接接调试口）。
+ */
+Host host({.uart = &bsp_uart1});
 
 /** @brief 场地页：构造时注入屏实例（逻辑全在 field_page.cpp） */
 FieldPage field_page({.oled = &oled});

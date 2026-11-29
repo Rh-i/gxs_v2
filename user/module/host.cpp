@@ -24,12 +24,6 @@ namespace
  */
 constexpr uint32_t HOST_TX_TIMEOUT_MS = 5U;
 
-/**
- * @brief 上位机所在的串口（USART1，PB6/PB7，921600）
- * @note 必须与 `host_task` 里 `receive()` 用的 `bsp_uart1` 是同一个口。
- */
-auto &host_uart = bsp_uart1;
-
 /* CMD_MOVE 的执行参数（开环近似：按“距离/速度”定时长，位置精度由上位机闭环兜底） */
 constexpr float MOVE_SPEED_MIN_CM_S = 5.0f;   ///< 速度下限（再小就走不动）
 constexpr float MOVE_SPEED_MAX_CM_S = 100.0f; ///< 速度上限（再快打滑严重、开环误差大）
@@ -156,6 +150,8 @@ uint8_t Host::safe_zone() const
 /** @brief 建场地信息重发定时器（只在 module_init() 里调一次） */
 void Host::init()
 {
+  configASSERT(_config.uart != nullptr); // 协议串口必须由 module_cfg.cpp 注入
+
   if (_field_timer == nullptr)
   {
     _field_timer = xTimerCreate("field", pdMS_TO_TICKS(FIELD_PUSH_PERIOD_MS), pdTRUE, this, _field_timer_cb);
@@ -209,7 +205,7 @@ void Host::_drain_rx()
   uint8_t chunk[64];
   size_t  got = 0U;
 
-  while (host_uart.receive(chunk, sizeof(chunk), 0U, &got) == Status::OK && got > 0U)
+  while (_config.uart->receive(chunk, sizeof(chunk), 0U, &got) == Status::OK && got > 0U)
   {
     _feed(chunk, got);
   }
@@ -544,7 +540,7 @@ void Host::_send_frame(uint8_t type, const uint8_t *payload, uint8_t len)
   const size_t n = host_proto::pack(buf, type, _next_seq(), payload, len);
   if (n > 0U)
   {
-    (void)host_uart.send(buf, n, HOST_TX_TIMEOUT_MS);
+    (void)_config.uart->send(buf, n, HOST_TX_TIMEOUT_MS);
   }
 }
 

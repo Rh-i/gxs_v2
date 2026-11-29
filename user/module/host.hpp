@@ -28,10 +28,20 @@
 
 #include "host_protocol.hpp" // 帧格式与消息类型
 
+#include "bsp/bsp_uart.hpp" // BspUartT（上位机协议口）
+
 #include "FreeRTOS.h" // IWYU pragma: keep（TimerHandle_t）
 #include "timers.h"
 
 #include <stdint.h>
+
+
+/**
+ * @brief 上位机协议可用串口的统一类型
+ * @note USART1 / UART8 / USART10 三个候选口必须是同一套缓冲配置，才能在
+ *       module_cfg.cpp 里改一行就换口（CubeMX 侧也该保持一致：921600 8N1 + DMA + NVIC）。
+ */
+using HostUart = BspUartT<uart_mode::dma, 2048, 512>;
 
 
 /**
@@ -51,7 +61,17 @@ enum class ControlSource : uint8_t
 class Host
 {
 public:
-  Host() = default;
+  /** @brief 构造配置：上位机协议口（USART1 / UART8 / USART10 三选一，三者同配置可互换） */
+  struct Config
+  {
+    HostUart *uart = nullptr; ///< 由 module_cfg.cpp 注入
+  };
+
+  /** @param cfg 串口必须非空（init() 里 configASSERT 校验） */
+  explicit Host(const Config &cfg) : _config(cfg) {}
+
+  /** @brief 本类使用的串口（`host_task` 直接拿它做阻塞等待） */
+  HostUart &uart() const { return *_config.uart; }
 
   /* ==================== 对外接口（其他任务用） ==================== */
 
@@ -230,8 +250,8 @@ private:
 
 
   /* ==================== 状态 ==================== */
-
-  host_proto::Parser _parser;      ///< 收帧解析器（跨轮保留半帧）
+  const Config       _config;       ///< 串口（构造时注入）
+  host_proto::Parser _parser;       ///< 收帧解析器（跨轮保留半帧）
   volatile uint8_t   _tx_seq = 0U; ///< 下行帧序号（两个任务共用）
   MotionJob          _job;         ///< 当前运动任务
   TimedDrive         _timed;       ///< 当前定时速度任务

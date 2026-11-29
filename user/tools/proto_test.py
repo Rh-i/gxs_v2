@@ -13,6 +13,7 @@
   python3 tools/proto_test.py -p /dev/ttyACM0 vel 0 50 0 --hz 20 --sec 2
   python3 tools/proto_test.py -p /dev/ttyACM0 pose 50 0 --sec 2      # 场地系
   python3 tools/proto_test.py -p /dev/ttyACM0 pose 0 0 --wz 3000 --sec 3  # 原地小陀螺
+  python3 tools/proto_test.py -p /dev/ttyACM0 spin 20 --rate 30 --sec 5   # 边走边转（小陀螺）
   python3 tools/proto_test.py -p /dev/ttyACM0 move 100 0
   python3 tools/proto_test.py -p /dev/ttyACM0 servo 1 1350
   python3 tools/proto_test.py -p /dev/ttyACM0 estop
@@ -20,6 +21,7 @@
 """
 
 import argparse
+import math
 import os
 import select
 import struct
@@ -342,7 +344,11 @@ def cmd_pose(link, args):
         link.poll(period)
         yaw_deg = (yaw_deg + (wz / 1000.0) * 57.2957795 * period) % 360.0
 
-    # 收尾统计：pending 里最近 256 帧中属于本次的应答
+    return _pose_summary(link, sent)
+
+
+def _pose_summary(link, sent):
+    """统计一轮 CMD_POSE 的应答；返回进程退出码（0 = 正常）"""
     acks = [f for f in link.pending if f[0] == ACK]
     bad = [f for f in acks if len(f[2]) >= 3 and f[2][2] != 0]
     evs = [f for f in link.pending if f[0] == EVENT]
@@ -362,6 +368,39 @@ def cmd_pose(link, args):
         return 1
     print("  ✓ 全部应答正常")
     return 0
+
+
+def cmd_spin(link, args):
+    """小陀螺：场地系固定方向平移 + 车体匀速自转，轨迹应保持直线。
+
+    与 cmd_pose 的区别是用 `--rate`（°/s）直接描述自转，脚本自动换算成 wz（mrad/s），
+    并保证「下位机让车转的速度」与「脚本仿真的视觉 yaw」一致。
+    """
+    hz = args.hz if args.hz > 0 else 10.0
+    sec = args.sec if args.sec > 0 else 5.0
+    period = 1.0 / hz
+
+    bearing = math.radians(args.bearing)
+    yaw_deg = args.bearing % 360.0        # 初始车头朝向 = 行进方向（常见摆放）
+    wz = int(round(args.rate * 17.4533))  # °/s → mrad/s
+    vx_w = int(round(args.speed * math.cos(bearing)))
+    vy_w = int(round(args.speed * math.sin(bearing)))
+
+    print(" 小陀螺: 场地 %d cm/s @ %.0f°   自转 %+.1f°/s (wz=%d mrad/s)   %.1f Hz × %.1f s"
+          % (args.speed, args.bearing, args.rate, wz, hz, sec))
+    print(" 预期: 直线约 %.0f cm，车头转过 %+.0f°" % (args.speed * sec, args.rate * sec))
+
+    sent = 0
+    end = time.time() + sec
+    while time.time() < end:
+        pl = (i16(vx_w) + i16(vy_w)
+              + u16(int(round(yaw_deg * 10.0)) % 3600) + i16(wz))
+        link.send(CMD_POSE, pl)
+        sent += 1
+        link.poll(period)
+        yaw_deg = (yaw_deg + args.rate * period) % 360.0
+
+    return _pose_summary(link, sent)
 
 
 def cmd_move(link, args):
@@ -533,6 +572,14 @@ def main():
     p.add_argument("--hz", type=float, default=10.0, help="发送频率（默认 10 Hz）")
     p.add_argument("--sec", type=float, default=1.0, help="持续时长 s（默认 1）")
     p.set_defaults(func=cmd_pose)
+
+    p = sub.add_parser("spin", help="小陀螺：场地系平移 + 车体匀速自转（轨迹应为直线）")
+    p.add_argument("speed", type=int, nargs="?", default=20, help="平移速度 cm/s（默认 20）")
+    p.add_argument("--bearing", type=float, default=0.0, help="行进方向（场地系°，默认 0 = +x）")
+    p.add_argument("--rate", type=float, default=30.0, help="自转角速度 °/s（默认 30，逆时针为正）")
+    p.add_argument("--sec", type=float, default=5.0, help="持续时长 s（默认 5）")
+    p.add_argument("--hz", type=float, default=10.0, help="发送频率（默认 10 Hz）")
+    p.set_defaults(func=cmd_spin)
 
     p = sub.add_parser("move", help="开到车体系某点")
     p.add_argument("x", type=int)

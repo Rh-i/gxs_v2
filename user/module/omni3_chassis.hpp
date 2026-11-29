@@ -108,6 +108,12 @@ public:
    */
   float yaw_rate_rad_s() const;
 
+  /** @brief 单轮速度上限 (cm/s)：配置值，其他任务要按底盘实际上限推算时用 */
+  float v_max_cm_s() const { return _config.v_max_cm_s; }
+
+  /** @brief 轮心到车体中心的距离 (cm)：配置值（实测后改 module_cfg.cpp） */
+  float wheel_radius_cm() const { return _config.wheel_radius_cm; }
+
   /**
    * @brief 最近一次下发给某个轮子的目标速度
    * @param index 0=M1 1=M2 2=M3

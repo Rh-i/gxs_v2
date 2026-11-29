@@ -33,8 +33,11 @@
 
 constexpr uint32_t REMOTE_PERIOD_MS  = 20U;    // 50 Hz：摇杆变化远慢于此，再快只是重复写目标
 constexpr float    REMOTE_V_MAX_CM_S = 120.0f; // 摇杆打满 = 120 cm/s
-// 自转满杆取「轮速与平移满杆一致」：ω_max = V_MAX / R = 120 / 10，R 见 module_cfg.cpp
-constexpr float   REMOTE_W_MAX_RAD_S = 12.0f;
+
+// 自转满杆时仍希望保留的平移 (cm/s)：角速度上限由底盘的实际上限反推（见 remote_task）：
+//   ω_max = (chassis.v_max_cm_s() - REMOTE_W_KEEP_CM_S) / chassis.wheel_radius_cm()
+constexpr float REMOTE_W_KEEP_CM_S = 50.0f;
+
 constexpr int16_t STICK_DEADBAND     = 5; // 遥控器语义值 ±100 的 5%，滤掉中位零漂
 
 /** @brief 舵机映射：旋钮 0 = 中位，±100 打满 270° 行程 */
@@ -43,22 +46,45 @@ constexpr float   SERVO_HALF_RANGE_DEG = 135.0f; ///< 半行程：±100 → ±13
 constexpr int16_t KNOB_DEADBAND        = 3;      ///< 旋钮回中的零漂死区
 
 
-/** @brief 摇杆 → -1.0~+1.0，中位死区内直接给 0 */
+/**
+ * @brief 摇杆 → -1.0~+1.0
+ * @note 死区内给 0；死区外按「死区 → 称称满杆(100)」重新线性拉伸（避免过死区时从 0 跳到 6%）。
+ * @note R9DS 语义值实测能到 ±125（raw 0~2000），所以必须夹到 ±1：满杆就是
+ *       `REMOTE_V_MAX_CM_S`，扭过头不会再透支速度。
+ */
 static float stick(int16_t value)
 {
-  if ((value <= STICK_DEADBAND) && (value >= -STICK_DEADBAND))
-    return 0.0f;
+  constexpr float span = 100.0f - static_cast<float>(STICK_DEADBAND);
 
-  return static_cast<float>(value) / 100.0f;
+  float k = 0.0f;
+  if (value > STICK_DEADBAND)
+    k = static_cast<float>(value - STICK_DEADBAND) / span;
+  else if (value < -STICK_DEADBAND)
+    k = static_cast<float>(value + STICK_DEADBAND) / span;
+
+  if (k > 1.0f)
+    k = 1.0f;
+  else if (k < -1.0f)
+    k = -1.0f;
+
+  return k;
 }
 
-/** @brief 左旋钮 / 右旋钮（-100~+100）→ 舵机角度：0 = 中位，正 = 增大，负 = 减小 */
+/**
+ * @brief 左旋钮 / 右旋钮（-100~+100）→ 舵机角度：0 = 中位，正 = 增大，负 = 减小
+ * @note 死区外按「死区 → 称称满程(100)」拉伸，旋钮刚过死区时不会跳 4°。
+ *       语义值同样能到 ±125，夹到 ±1 后角度严格落在 [0, 270]°。
+ */
 static float knob_to_servo_deg(int16_t knob)
 {
-  if ((knob <= KNOB_DEADBAND) && (knob >= -KNOB_DEADBAND))
-    return SERVO_MID_DEG;
+  constexpr float span = 100.0f - static_cast<float>(KNOB_DEADBAND);
 
-  float k = static_cast<float>(knob) / 100.0f;
+  float k = 0.0f;
+  if (knob > KNOB_DEADBAND)
+    k = static_cast<float>(knob - KNOB_DEADBAND) / span;
+  else if (knob < -KNOB_DEADBAND)
+    k = static_cast<float>(knob + KNOB_DEADBAND) / span;
+
   if (k > 1.0f)
     k = 1.0f;
   else if (k < -1.0f)
@@ -74,6 +100,11 @@ extern "C" void remote_task(void *argument)
   sys_state.wait_running(); // 初始化失败时任务自行退出，不跑在半初始化的系统上
 
   TickType_t wake_time = xTaskGetTickCount();
+
+  // 自转满杆角速度：由底盘实际的单轮上限与轮心半径反推，满自转时平移还剩 REMOTE_W_KEEP_CM_S。
+  // 不再在遥控侧硬编码 130 / 10，改 module_cfg.cpp 的 R 或 V_max 时这里自动跟上。
+  const float w_max_rad_s =
+      (chassis.v_max_cm_s() - REMOTE_W_KEEP_CM_S) / chassis.wheel_radius_cm();
 
   /** 上一拍的控制源：只在「切换」时刹一次车，避免 100 Hz 重复 stop() */
   ControlSource prev_src = ControlSource::RC;
@@ -128,7 +159,7 @@ extern "C" void remote_task(void *argument)
     const float vy  = fwd * REMOTE_V_MAX_CM_S;
     const float ccw = stick(rc.right_vertical); // +1 左旋
 
-    chassis.drive(vx, vy, ccw * REMOTE_W_MAX_RAD_S);
+    chassis.drive(vx, vy, ccw * w_max_rad_s);
 
     vTaskDelayUntil(&wake_time, pdMS_TO_TICKS(REMOTE_PERIOD_MS));
   }
