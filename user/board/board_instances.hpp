@@ -57,7 +57,9 @@
  *
  * UART 清单：① HAL 的 UART 回调按句柄找到对应实例；② sys_task 每 10 ms 巡检它们的收发健康度。
  * SPI 清单：没有实例时宏体写成空注释，展开后什么都不产生。
- * 三个清单在下面的生成区里（tools/integrate.py 按接入选择生成；手写工程直接改）。
+ * EXTI 清单：`HAL_GPIO_EXTI_Callback` 按引脚找到对应实例；不在清单里的引脚转到
+ * 弱函数 `icbsp_unhandled_exti()`。本工程的按键走轮询，清单留空。
+ * 四个清单在下面的生成区里（tools/integrate.py 按接入选择生成；手写工程直接改）。
  */
 // <ICBSP-GEN instances>
 // 由 tools/integrate.py 按 .ioc 与接入选择生成：要改就改选择后重新运行；手改本区会被检测到、拒绝覆盖
@@ -70,6 +72,8 @@
   X(bsp_uart10)
 
 #define ICBSP_SPI_INSTANCES(X) /* 无 */
+
+#define ICBSP_EXTI_INSTANCES(X) /* 无 */
 // </ICBSP-GEN instances d66d7a3a>
 
 #endif // __BOARD_INSTANCES_HPP__

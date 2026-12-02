@@ -70,11 +70,11 @@
 #include "bsp/bsp_dwt.hpp" // IWYU pragma: keep
 #include "bsp/bsp_encoder.hpp"
 #include "bsp/bsp_gpio.hpp"
-#include "bsp/bsp_key.hpp"
 #include "bsp/bsp_pwm.hpp"
 #include "bsp/bsp_series.hpp" // IWYU pragma: keep
 #include "bsp/bsp_uart.hpp"
 #include "device/actuator/device_servo.hpp"
+#include "device/input/device_key.hpp"
 #include "device/motor/device_motor.hpp"
 #include "device/remote/device_r9ds.hpp"
 #include "device/screen/iic_oled.hpp" // IicOled（I²C OLED）
@@ -125,11 +125,6 @@ inline BspEncoder bsp_encoder_tim1({.htim = &htim1, .invert = false});
 /// TIM4：编码器（PD12/PD13）→ 电机3
 inline BspEncoder bsp_encoder_tim4({.htim = &htim4, .invert = false});
 
-/// KEY1：PE4，GPIO 输入（板上已外部上拉），按下为低。key_task 按 50 ms 轮询：消抖 2×=100 ms、长按 10×=500 ms
-inline BspKey key1({.port = KEY1_GPIO_Port, .pin = KEY1_Pin, .active_low = true, .debounce_cnt = 2U, .long_press_cnt = 10U});
-/// KEY2：PE5，参数同 key1（外部上拉）
-inline BspKey key2({.port = KEY2_GPIO_Port, .pin = KEY2_Pin, .active_low = true, .debounce_cnt = 2U, .long_press_cnt = 10U});
-
 /// LED1：PC13，GPIO 输出（CubeMX 里初始电平 Reset；板上低电平点亮时也就对应“亮”）
 inline BspGpio led1({.port = LED1_GPIO_Port, .pin = LED1_Pin});
 
@@ -159,6 +154,12 @@ extern DeviceMotor motor3;
 extern DeviceServo servo1;
 /// 舵机2：TIM5_CH2（270°，500~2500 µs）
 extern DeviceServo servo2;
+
+/// 按键输入：BspGpio 走轮询，BspGpioExti 走中断（本板用轮询）
+/// KEY1：PE4，外部上拉，按下为低
+extern DeviceKeyT<BspGpio> key1;
+/// KEY2：PE5，参数同 key1
+extern DeviceKeyT<BspGpio> key2;
 
 /// R9DS 遥控：UART5（SBUS）
 extern DeviceR9dsT<decltype(bsp_uart5)> r9ds;

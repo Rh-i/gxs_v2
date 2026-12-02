@@ -19,9 +19,9 @@ extern "C"
 #endif
 
   /**
-   * @brief 按键任务：50 ms 轮询 key1 / key2，短按切出生点/安全区，长按推送给上位机
+   * @brief 按键任务：20 ms 轮询 key1 / key2，短按切出生点/安全区，长按推送给上位机
    * @param argument 任务参数（未使用，NULL）
-   * @note 轮询周期与 board_cfg.hpp 里 debounce_cnt / long_press_cnt 配套（100 ms 消抖 / 500 ms 长按）。
+   * @note 消抖 100 ms、长按 500 ms，配置在 board_cfg.cpp。
    *       本任务独占 key1 / key2 的 update()。
    */
   void key_task(void *argument);

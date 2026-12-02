@@ -1,20 +1,18 @@
 /**
  * @file key_task.cpp
- * @brief 按键任务：50 ms 轮询 key1 / key2，处理短按/长按并切换出生点、安全区
+ * @brief 按键任务：20 ms 轮询 key1 / key2，处理短按/长按并切换出生点、安全区
  * @date 2026-11-21
  *
- * @note 轮询周期与消抖/长按阈值一起决定手感（BspKey：时间 = 计数 × 周期）：
- *       本工程 key1/key2 配的是 debounce_cnt = 2、long_press_cnt = 10，
- *       在 50 ms 轮询下即 **100 ms 消抖 / 500 ms 长按**。改周期时记得同步改 board_cfg.hpp。
+ * @note 消抖与长按阈值在 board_cfg.cpp 的按键配置里，单位是毫秒：
+ *       本工程配的是 100 ms 消抖、500 ms 长按。改轮询周期时两者一起看。
  *
- * @note 本任务是 key1 / key2 唯一的轮询者（BspKey 非线程安全）。
+ * @note 本任务是 key1 / key2 唯一的轮询者（DeviceKeyT 非线程安全）。
  *       板载 LED 由 app_default_task 每 500 ms 翻转，本任务不碰它。
  */
 
 #include "app_task.hpp"
 
-#include "board_cfg.hpp"             // key1 / key2
-#include "bsp/bsp_key.hpp"           // BspKey::Event
+#include "board_cfg.hpp"             // key1 / key2 / DeviceKeyT::Event
 #include "module_cfg.hpp"            // 出生点 / 安全区 / field_page::notify_sent
 #include "service/system/system.hpp" // sys_state
 
@@ -24,8 +22,8 @@
 #include <stdint.h>
 
 
-/** @brief 轮询周期 (ms)：与 board_cfg.hpp 里 debounce_cnt / long_press_cnt 的取值配套 */
-constexpr uint32_t KEY_TASK_PERIOD_MS = 50U;
+/** @brief 轮询周期 (ms)：库建议 10~20 ms，20 ms 下对应 100 ms 消抖、500 ms 长按 */
+constexpr uint32_t KEY_TASK_PERIOD_MS = 20U;
 
 
 /* ==================== 调试观察量（GDB：print key1_events / key2_events） ==================== */
@@ -46,39 +44,39 @@ extern "C" void key_task(void *argument)
 
   for (;;)
   {
-    const BspKey::Event e1 = key1.update(); // 本任务是这两个按键唯一的轮询者
-    const BspKey::Event e2 = key2.update();
+    const DeviceKeyT<BspGpio>::Event e1 = key1.update(); // 本任务是这两个按键唯一的轮询者
+    const DeviceKeyT<BspGpio>::Event e2 = key2.update();
 
-    if (e1 != BspKey::Event::NONE)
+    if (e1 != DeviceKeyT<BspGpio>::Event::NONE)
     {
       key1_events = key1_events + 1U; // volatile 上不用 ++（C++20 起弃用）
 
       // KEY1 短按：出生点 1 → 2 → 3 → 4 → 1（只改本地值，不发）
-      if (e1 == BspKey::Event::SHORT)
+      if (e1 == DeviceKeyT<BspGpio>::Event::SHORT)
       {
         host.next_spawn();
       }
 
       // KEY1 长按：把当前出生点/安全区推送给上位机
-      if (e1 == BspKey::Event::LONG)
+      if (e1 == DeviceKeyT<BspGpio>::Event::LONG)
       {
         host.send_field_now();
         field_page.notify_sent();
       }
     }
 
-    if (e2 != BspKey::Event::NONE)
+    if (e2 != DeviceKeyT<BspGpio>::Event::NONE)
     {
       key2_events = key2_events + 1U;
 
       // KEY2 短按：安全区 1 ↔ 2（只改本地值，不发）
-      if (e2 == BspKey::Event::SHORT)
+      if (e2 == DeviceKeyT<BspGpio>::Event::SHORT)
       {
         host.toggle_zone();
       }
 
       // KEY2 长按：推送给上位机
-      if (e2 == BspKey::Event::LONG)
+      if (e2 == DeviceKeyT<BspGpio>::Event::LONG)
       {
         host.send_field_now();
         field_page.notify_sent();

@@ -58,6 +58,10 @@ constexpr float MOTOR_WHEEL_DIAMETER_CM  = 6.5f;
 
 /** 舵机默认角度：270° 舵机的中位（对应 1500 µs） */
 constexpr float SERVO_MID_DEG = 135.0f;
+
+/** 按键输入：CubeMX 已配成上拉输入，按下为低 */
+const BspGpio KEY1_INPUT({.port = KEY1_GPIO_Port, .pin = KEY1_Pin});
+const BspGpio KEY2_INPUT({.port = KEY2_GPIO_Port, .pin = KEY2_Pin});
 } // namespace
 
 /// 电机1：PWM TIM2_CH3/CH4 + 编码器 TIM3
@@ -98,6 +102,12 @@ DeviceServo servo1({.pwm = &bsp_pwm_tim5_ch1, .pulse_min_us = 500.0f, .pulse_max
 
 /// 舵机2：TIM5_CH2，参数同 servo1
 DeviceServo servo2({.pwm = &bsp_pwm_tim5_ch2, .pulse_min_us = 500.0f, .pulse_max_us = 2500.0f, .range_deg = 270.0f});
+
+/// 按键1：PE4，轮询；消抖 100 ms、长按 500 ms
+DeviceKeyT<BspGpio> key1(KEY1_INPUT, {.active_low = true, .debounce_ms = 100U, .long_press_ms = 500U});
+
+/// 按键2：PE5，参数同 key1
+DeviceKeyT<BspGpio> key2(KEY2_INPUT, {.active_low = true, .debounce_ms = 100U, .long_press_ms = 500U});
 
 /// R9DS 遥控接收机：UART5，SBUS
 DeviceR9dsT<decltype(bsp_uart5)> r9ds(bsp_uart5);
