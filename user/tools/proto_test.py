@@ -10,7 +10,7 @@
 用法：
   python3 tools/proto_test.py -p /dev/ttyACM0 ping
   python3 tools/proto_test.py -p /dev/ttyACM0 monitor            # 只收，打印所有帧
-  python3 tools/proto_test.py -p /dev/ttyACM0 vel 0 50 0 --hz 20 --sec 2
+  python3 tools/proto_test.py -p /dev/ttyACM0 vel 50 0 0 --hz 20 --sec 2
   python3 tools/proto_test.py -p /dev/ttyACM0 pose 50 0 --sec 2      # 场地系
   python3 tools/proto_test.py -p /dev/ttyACM0 pose 0 0 --wz 3000 --sec 3  # 原地小陀螺
   python3 tools/proto_test.py -p /dev/ttyACM0 spin 20 --rate 30 --sec 5   # 边走边转（小陀螺）
@@ -318,8 +318,8 @@ def cmd_pose(link, args):
     """场地系模式：按 --hz 持续发 CMD_POSE（模拟上位机 10 Hz 输出）
 
     载荷：i16 vx_w, i16 vy_w, u16 yaw_0p1deg, i16 wz_mrad_s
-      - vx_w / vy_w：场地系速度（cm/s），+x/+y 由上位机定义
-      - yaw：车头相对场地 +x 的极坐标角，0~359.9°，俯视逆时针为正
+      - vx_w / vy_w：场地系速度（cm/s），+x 前 / +y 左
+      - yaw：车头相对场地 +x 的极坐标角，0~359.9°，俯视逆时针为正（0° = 正前）
       - wz：自转角速度（mrad/s），上位机自己闭环
 
     @note 脚本不知道车的真实 yaw：给了 --wz 时，脚本就按它自己积分 yaw（理想情况），
@@ -375,6 +375,7 @@ def cmd_spin(link, args):
 
     与 cmd_pose 的区别是用 `--rate`（°/s）直接描述自转，脚本自动换算成 wz（mrad/s），
     并保证「下位机让车转的速度」与「脚本仿真的视觉 yaw」一致。
+    `--bearing` 是场地系行进方向：0° = +x（前），90° = +y（左）。
     """
     hz = args.hz if args.hz > 0 else 10.0
     sec = args.sec if args.sec > 0 else 5.0
@@ -557,16 +558,16 @@ def main():
     p.set_defaults(func=cmd_ping)
 
     p = sub.add_parser("vel", help="速度指令")
-    p.add_argument("vx", type=int)
-    p.add_argument("vy", type=int)
+    p.add_argument("vx", type=int, help="车体系前向速度 cm/s")
+    p.add_argument("vy", type=int, help="车体系左向速度 cm/s")
     p.add_argument("wz", type=int)
     p.add_argument("--hz", type=float, default=0, help="持续以该频率连发")
     p.add_argument("--sec", type=float, default=0, help="带时长（CMD_VEL_TIME）或连发时长")
     p.set_defaults(func=cmd_vel)
 
     p = sub.add_parser("pose", help="场地系速度 + 车头 yaw（CMD_POSE，10 Hz）")
-    p.add_argument("vx_w", type=int, help="场地系 x 速度 cm/s")
-    p.add_argument("vy_w", type=int, help="场地系 y 速度 cm/s")
+    p.add_argument("vx_w", type=int, help="场地系前向速度 cm/s")
+    p.add_argument("vy_w", type=int, help="场地系左向速度 cm/s")
     p.add_argument("--yaw", type=float, default=0.0, help="起始车头角度（°，0~360）")
     p.add_argument("--wz", type=int, default=0, help="自转角速度 mrad/s（脚本按它积分 yaw）")
     p.add_argument("--hz", type=float, default=10.0, help="发送频率（默认 10 Hz）")
@@ -575,15 +576,15 @@ def main():
 
     p = sub.add_parser("spin", help="小陀螺：场地系平移 + 车体匀速自转（轨迹应为直线）")
     p.add_argument("speed", type=int, nargs="?", default=20, help="平移速度 cm/s（默认 20）")
-    p.add_argument("--bearing", type=float, default=0.0, help="行进方向（场地系°，默认 0 = +x）")
+    p.add_argument("--bearing", type=float, default=0.0, help="行进方向（场地系°，默认 0 = +x 前，90 = +y 左）")
     p.add_argument("--rate", type=float, default=30.0, help="自转角速度 °/s（默认 30，逆时针为正）")
     p.add_argument("--sec", type=float, default=5.0, help="持续时长 s（默认 5）")
     p.add_argument("--hz", type=float, default=10.0, help="发送频率（默认 10 Hz）")
     p.set_defaults(func=cmd_spin)
 
     p = sub.add_parser("move", help="开到车体系某点")
-    p.add_argument("x", type=int)
-    p.add_argument("y", type=int)
+    p.add_argument("x", type=int, help="车体系前向位移 cm")
+    p.add_argument("y", type=int, help="车体系左向位移 cm")
     p.add_argument("--speed", type=int, default=40, help="cm/s，夹在 5~100（默认 40）")
     p.add_argument("--timeout", type=float, default=10.0)
     p.set_defaults(func=cmd_move)

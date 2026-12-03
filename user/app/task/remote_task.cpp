@@ -151,12 +151,12 @@ extern "C" void remote_task(void *argument)
     servo1.set_angle(knob_to_servo_deg(rc.knob_left));
     servo2.set_angle(knob_to_servo_deg(rc.knob_right));
 
-    // 遥控挡：摇杆 → 车体系平移（底盘约定 v_x 右正、v_y 前正）+ CH1 手动自旋
+    // 遥控挡：摇杆 → 车体系平移（底盘约定 v_x 前正、v_y 左正）+ CH1 手动自旋
     const float fwd  = stick(rc.left_vertical);   // +1 前进
     const float left = stick(rc.left_horizontal); // +1 左移
 
-    const float vx  = -left * REMOTE_V_MAX_CM_S;
-    const float vy  = fwd * REMOTE_V_MAX_CM_S;
+    const float vx  = fwd * REMOTE_V_MAX_CM_S;
+    const float vy  = left * REMOTE_V_MAX_CM_S;
     const float ccw = stick(rc.right_vertical); // +1 左旋
 
     chassis.drive(vx, vy, ccw * w_max_rad_s);

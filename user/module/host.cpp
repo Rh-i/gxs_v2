@@ -280,7 +280,7 @@ void Host::_handle(const host_proto::Frame &f)
 
 /* ==================== 指令 ==================== */
 
-/** @brief 0x01 持续速度（车体系，不处理计时） */
+/** @brief 0x01 持续速度（车体系 +x 前 / +y 左，不处理计时） */
 void Host::_on_cmd_vel(const host_proto::Frame &f)
 {
   _pose_active = false; // 车体系指令优先：退出场地系模式
@@ -318,7 +318,7 @@ void Host::_on_cmd_vel(const host_proto::Frame &f)
   chassis.drive(vx, vy, wz);
 }
 
-/** @brief 0x02 持续速度 + 时长（到点自动停并回 MOVE_DONE） */
+/** @brief 0x02 持续速度 + 时长（车体系 +x 前 / +y 左；到点自动停并回 MOVE_DONE） */
 void Host::_on_cmd_vel_time(const host_proto::Frame &f)
 {
   _pose_active = false;
@@ -416,8 +416,8 @@ void Host::_on_ping()
 /**
  * @brief 0x07 场地系速度 + 车头朝向
  *
- * @note `vx_w / vy_w` 是场地系速度；`yaw` 是车头相对场地 +x 的极坐标角
- *       （0~3599 = 0~359.9°，俯视逆时针为正）；`wz` 是上位机闭环出的自转角速度。
+ * @note `vx_w / vy_w` 是场地系速度（+x 前 / +y 左）；`yaw` 是车头相对场地 +x 的
+ *       极坐标角（0~3599 = 0~359.9°，俯视逆时针为正）；`wz` 是上位机闭环出的自转角速度。
  *       两次 yaw（约 100 ms）之间由编码器角速度外推，见 `_pose_step()`。
  */
 void Host::_on_cmd_pose(const host_proto::Frame &f)
@@ -459,7 +459,7 @@ void Host::_on_cmd_pose(const host_proto::Frame &f)
  * @brief 场地系模式的一拍：外推朝向 → 场地系转车体 → 下发
  *
  * @note 朝向 = 最近一帧的绝对 yaw + 编码器角速度积分（三轮速度之和 / 3R）。
- *       车体约定 +x 右 / +y 前；车头方向在场地系为 (cosψ, sinψ)，车体右为 (sinψ, -cosψ)。
+ *       车体约定 +x 前 / +y 左；车头方向在场地系为 (cosψ, sinψ)，车体左为 (-sinψ, cosψ)。
  */
 void Host::_pose_step()
 {
@@ -491,8 +491,8 @@ void Host::_pose_step()
 
   const float s       = sinf(_yaw_est);
   const float c       = cosf(_yaw_est);
-  const float vx_body = (_vx_w * s) - (_vy_w * c); // +x 右
-  const float vy_body = (_vx_w * c) + (_vy_w * s); // +y 前
+  const float vx_body = (_vx_w * c) + (_vy_w * s);  // +x 前
+  const float vy_body = (-_vx_w * s) + (_vy_w * c); // +y 左
 
   chassis.drive(vx_body, vy_body, _wz);
 }
@@ -619,7 +619,7 @@ void Host::_abort_timed(uint8_t result)
 /**
  * @brief 解析 CMD_MOVE 并建立运动任务
  *
- * @note 载荷：`i16 x_cm` `i16 y_cm` `u16 speed_cm_s`（车体系，+x 右 / +y 前）。
+ * @note 载荷：`i16 x_cm` `i16 y_cm` `u16 speed_cm_s`（车体系，+x 前 / +y 左）。
  *       全向底盘不需要先转向：按 (x,y) 的方向合成车体速度，速度取指令给的
  *       `speed_cm_s`（夹到 5~100 cm/s），再按「距离 / 速度」定时长。
  *       这是**开环近似**（没有位置环/陀螺仪），位置精度由上位机闭环兜底。
